@@ -8,16 +8,25 @@
 //
 // Implied value follows only from the snapshot's own figures:
 //
-//   multiple   = the category's median market-cap / TVL among protocols whose token already trades
-//                (at least 3 samples, else the global median), clamped to [0.05, 4]
+//   multiple   = the category's market-cap / TVL among protocols whose token already trades,
+//                shrunk toward the global figure in log space with a prior weight of K samples:
+//                exp((n x log(category geomean) + K x log(global geomean)) / (n + K)),
+//                clamped to [0.05, 4]. A category with many trading peers prices its own rows;
+//                a category with one peer is pulled most of the way to the global prior, so a
+//                single extreme peer cannot set the board's top row.
 //   base       = tvl_usd x multiple
 //   growthMult = 1 + clamp(change_7d, -50, 100) / 100 x 0.6
 //   maturity   = 0.55 + 0.45 x min(age_days, 1460) / 1460   (age unknown: 365)
-//   implied    = max(1, round(base x growthMult x maturity))
+//   odds       = the share of snapshot protocols in the same age bucket that already record a
+//                token, clamped to [0.05, 0.95]: the peer record's issuance rate at that age
+//   implied    = max(1, round(base x growthMult x maturity x odds))
 //
-// The multiple is read off the snapshot itself, so the model prices a pre-token protocol the way
-// the market already prices its trading peers. No protocol name is ever special-cased: the same
-// function scores every row, and the dashboard states the constants beside the board.
+// The multiple and the odds are read off the snapshot itself, so the model prices a pre-token
+// protocol the way the market already prices its trading peers, weighted by how often protocols
+// of its age have issued at all. A held-out test (fit on half the trading protocols, scored on
+// the unseen half) is computed beside the board and shown on the dashboard. No protocol name is
+// ever special-cased: the same function scores every row, and the dashboard states the constants
+// beside the board.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -47,6 +56,8 @@ export interface ModelConstants {
   multiple_floor: number;
   multiple_cap: number;
   multiple_min_samples: number;
+  /** Prior weight, in pseudo-samples, of the global multiple in the log-space shrinkage. */
+  multiple_shrink_k: number;
   growth_weight: number;
   growth_floor: number;
   growth_cap: number;
@@ -54,12 +65,26 @@ export interface ModelConstants {
   maturity_range: number;
   maturity_days: number;
   unknown_age_days: number;
+  odds_floor: number;
+  odds_cap: number;
+  /** Assumed share of implied value an airdrop would distribute to farmers. */
+  airdrop_share: number;
+  /** Estimated qualifying wallets: farmer_base x (tvl / 1e6) ^ farmer_exponent, clamped. */
+  farmer_base: number;
+  farmer_exponent: number;
+  farmer_min: number;
+  farmer_max: number;
+  /** Opportunity cost of locked farm capital, per year. */
+  capital_apy: number;
+  /** Net dollars per hour at or above which a farm verdict is "farm" rather than "thin". */
+  verdict_farm_per_hour: number;
 }
 
 export const MODEL: ModelConstants = {
   multiple_floor: 0.05,
   multiple_cap: 4,
   multiple_min_samples: 3,
+  multiple_shrink_k: 2,
   growth_weight: 0.6,
   growth_floor: -50,
   growth_cap: 100,
@@ -67,10 +92,19 @@ export const MODEL: ModelConstants = {
   maturity_range: 0.45,
   maturity_days: 1460,
   unknown_age_days: 365,
+  odds_floor: 0.05,
+  odds_cap: 0.95,
+  airdrop_share: 0.05,
+  farmer_base: 300,
+  farmer_exponent: 0.75,
+  farmer_min: 300,
+  farmer_max: 500_000,
+  capital_apy: 0.05,
+  verdict_farm_per_hour: 10,
 };
 
 /** The model's version label: the dashboard names it beside the board. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 260;
@@ -83,6 +117,17 @@ export interface FarmStep {
   text: string;
   cost: string;
   time: string;
+}
+
+/** A row's farm verdict: the plan's expected value net of its own costs. */
+export interface FarmVerdict {
+  verdict: 'farm' | 'thin' | 'skip';
+  est_farmers: number;
+  expected_gross_usd: number;
+  cost_usd: number;
+  net_usd: number;
+  hours: number;
+  net_per_hour_usd: number;
 }
 
 /** One row of board.json: the ranked board's row. */
@@ -103,14 +148,17 @@ export interface BoardRow {
   age_days: number | null;
   implied_value_usd: number;
   signal_score: number;
+  token_odds: number;
   model: {
     category_multiple: number;
-    multiple_source: 'category' | 'global';
+    multiple_source: 'category' | 'shrunk' | 'global';
+    multiple_samples: number;
     growth_pct: number;
     growth_multiplier: number;
     maturity_multiplier: number;
     age_days: number | null;
   };
+  farm: FarmVerdict;
   farm_steps: string[];
 }
 
@@ -128,10 +176,13 @@ export interface RadarRow {
   on_watchlist: boolean;
   implied_value_usd: number;
   signal_score: number;
+  token_odds: number;
   category_multiple: number;
-  multiple_source: 'category' | 'global';
+  multiple_source: 'category' | 'shrunk' | 'global';
+  multiple_samples: number;
   growth_multiplier: number;
   maturity_multiplier: number;
+  farm: FarmVerdict;
   farm_steps: string[];
 }
 
@@ -152,6 +203,32 @@ export interface CategoryCalibration {
   category: string;
   samples: number;
   median_multiple: number;
+  /** The multiple the board actually applies: the category shrunk toward the global prior. */
+  applied_multiple: number;
+}
+
+/** One rule's held-out score: predictions against trading protocols the fit never saw. */
+export interface HeldOutScore {
+  median_ratio: number;
+  median_abs_log_error: number;
+  within_2x: number;
+}
+
+/** The held-out test of the multiple model, shown on the dashboard beside the board. */
+export interface HeldOutTest {
+  live_protocols: number;
+  fit_on: number;
+  tested_on: number;
+  shipped: HeldOutScore;
+  /** The previous rule (category median at 3+ samples, else the flat global median), same split. */
+  previous: HeldOutScore;
+}
+
+/** Every snapshot protocol accounted for in a named lane. */
+export interface Lanes {
+  ranked: number;
+  live_token: number;
+  set_aside: number;
 }
 
 /** Everything the dashboard renders, from the snapshot. */
@@ -168,6 +245,9 @@ export interface RadarData {
   live_size: number;
   scanned: number;
   total_implied_usd: number;
+  lanes: Lanes;
+  odds_by_age: { bucket: string; protocols: number; issued_share: number }[];
+  held_out: HeldOutTest;
   rows: RadarRow[];
   live: LiveRow[];
   calibration: CategoryCalibration[];
@@ -237,8 +317,28 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
+/** The geometric mean of a non-empty list of positive numbers. */
+function geomean(values: number[]): number {
+  return Math.exp(values.reduce((sum, v) => sum + Math.log(v), 0) / values.length);
+}
+
+/**
+ * One category's multiple, shrunk toward the global prior in log space: the category's own
+ * geometric mean weighted by its sample count against the global geometric mean weighted by
+ * `multiple_shrink_k` pseudo-samples. Multiples are ratios, so the shrinkage is multiplicative:
+ * a category with one peer at 3x is pulled to roughly the square root of the way from the prior,
+ * not to the arithmetic midpoint one extreme peer would dictate.
+ */
+export function shrunkMultiple(samples: number[], globalGeomean: number, model: ModelConstants = MODEL): number {
+  const clamp = (n: number): number => Math.min(model.multiple_cap, Math.max(model.multiple_floor, n));
+  if (samples.length === 0) return clamp(globalGeomean);
+  const k = model.multiple_shrink_k;
+  const logMean = (samples.length * Math.log(geomean(samples)) + k * Math.log(globalGeomean)) / (samples.length + k);
+  return clamp(Math.exp(logMean));
+}
+
 /** The mcap/TVL multiples of every protocol whose token trades, grouped by category. */
-export function categoryMultiples(snapshot: Snapshot, model: ModelConstants = MODEL): { global: number; byCategory: Map<string, CategoryCalibration> } {
+export function categoryMultiples(snapshot: Snapshot, model: ModelConstants = MODEL): { global: number; globalGeomean: number; byCategory: Map<string, CategoryCalibration> } {
   const all: number[] = [];
   const grouped = new Map<string, number[]>();
   for (const p of snapshot.protocols) {
@@ -253,22 +353,72 @@ export function categoryMultiples(snapshot: Snapshot, model: ModelConstants = MO
   }
   const clamp = (n: number): number => Math.min(model.multiple_cap, Math.max(model.multiple_floor, n));
   const global = all.length > 0 ? clamp(median(all)) : 0.25;
+  const globalGeomean = all.length > 0 ? geomean(all) : 0.25;
   const byCategory = new Map<string, CategoryCalibration>();
   for (const [category, values] of grouped) {
-    if (values.length >= model.multiple_min_samples) {
-      byCategory.set(category, { category, samples: values.length, median_multiple: round4(clamp(median(values))) });
-    }
+    byCategory.set(category, {
+      category,
+      samples: values.length,
+      median_multiple: round4(clamp(median(values))),
+      applied_multiple: round4(shrunkMultiple(values, globalGeomean, model)),
+    });
   }
-  return { global: round4(global), byCategory };
+  return { global: round4(global), globalGeomean, byCategory };
 }
 
-/** The multiple one protocol gets: its category's median where the snapshot supports one. */
-export function multipleFor(p: SnapshotProtocol, calibration: { global: number; byCategory: Map<string, CategoryCalibration> }): { multiple: number; source: 'category' | 'global' } {
+/** The multiple one protocol gets: its category shrunk toward the global prior by sample weight. */
+export function multipleFor(p: SnapshotProtocol, calibration: { global: number; globalGeomean: number; byCategory: Map<string, CategoryCalibration> }, model: ModelConstants = MODEL): { multiple: number; source: 'category' | 'shrunk' | 'global'; samples: number } {
   if (p.category !== null) {
     const entry = calibration.byCategory.get(p.category);
-    if (entry !== undefined) return { multiple: entry.median_multiple, source: 'category' };
+    if (entry !== undefined) {
+      return { multiple: entry.applied_multiple, source: entry.samples >= model.multiple_min_samples ? 'category' : 'shrunk', samples: entry.samples };
+    }
   }
-  return { multiple: calibration.global, source: 'global' };
+  const clamp = (n: number): number => Math.min(model.multiple_cap, Math.max(model.multiple_floor, n));
+  return { multiple: round4(clamp(calibration.globalGeomean)), source: 'global', samples: 0 };
+}
+
+/** Age buckets for the token-odds table: under a year, then yearly, then unknown. */
+const AGE_BUCKETS: { label: string; min: number; max: number }[] = [
+  { label: 'under 1 year', min: 0, max: 365 },
+  { label: '1 to 2 years', min: 365, max: 730 },
+  { label: '2 to 3 years', min: 730, max: 1095 },
+  { label: '3 to 4 years', min: 1095, max: 1460 },
+  { label: '4 years or more', min: 1460, max: Number.POSITIVE_INFINITY },
+  { label: 'age not recorded', min: -1, max: -1 },
+];
+
+/** Which age bucket a protocol falls in; the last bucket is for an unrecorded listing date. */
+export function ageBucket(age: number | null): number {
+  if (age === null) return AGE_BUCKETS.length - 1;
+  const at = AGE_BUCKETS.findIndex((b) => age >= b.min && age < b.max);
+  return at < 0 ? AGE_BUCKETS.length - 1 : at;
+}
+
+/**
+ * The token-odds table: for each age bucket, the share of the snapshot's protocols in it that
+ * already record a token. A pre-token protocol's odds are its bucket's share: how often protocols
+ * that have run this long have issued at all, read off the snapshot's own record.
+ */
+export function oddsTable(snapshot: Snapshot): { bucket: string; protocols: number; issued_share: number }[] {
+  const counts = AGE_BUCKETS.map(() => ({ total: 0, issued: 0 }));
+  for (const p of snapshot.protocols) {
+    const b = ageBucket(ageDays(snapshot.as_of, p.listed_at));
+    counts[b]!.total += 1;
+    if (!isPreToken(p)) counts[b]!.issued += 1;
+  }
+  const overall = snapshot.protocols.length > 0 ? snapshot.protocols.filter((p) => !isPreToken(p)).length / snapshot.protocols.length : 0.5;
+  return AGE_BUCKETS.map((b, i) => ({
+    bucket: b.label,
+    protocols: counts[i]!.total,
+    issued_share: round4(counts[i]!.total > 0 ? counts[i]!.issued / counts[i]!.total : overall),
+  }));
+}
+
+/** One protocol's token odds: its age bucket's issued share, clamped. */
+export function tokenOdds(age: number | null, table: { issued_share: number }[], model: ModelConstants = MODEL): number {
+  const share = table[ageBucket(age)]?.issued_share ?? 0.5;
+  return round4(Math.min(model.odds_cap, Math.max(model.odds_floor, share)));
 }
 
 /** The multipliers and the implied value one protocol gets under `model`. */
@@ -276,6 +426,7 @@ export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
   multiple: number,
+  odds: number,
   model: ModelConstants,
 ): { implied: number; growthPct: number; growthMult: number; maturityMult: number; age: number | null } {
   const age = ageDays(asOf, protocol.listed_at);
@@ -284,8 +435,88 @@ export function impliedValue(
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
   const ageForModel = age ?? model.unknown_age_days;
   const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-  const implied = Math.max(1, Math.round(protocol.tvl_usd * multiple * growthMult * maturityMult));
+  const implied = Math.max(1, Math.round(protocol.tvl_usd * multiple * growthMult * maturityMult * odds));
   return { implied, growthPct, growthMult, maturityMult, age };
+}
+
+/**
+ * The held-out test of the multiple model: the snapshot's trading protocols are split by slug
+ * parity into two halves; each half's multiples are predicted from a fit on the other half only,
+ * so no tested protocol's own market cap ever enters its prediction. The shipped shrinkage rule
+ * and the previous rule (category median at 3+ samples, else the flat global median) are scored
+ * on the same unseen halves: median predicted/actual, median absolute log error, and the share
+ * of predictions within a factor of two.
+ */
+export function heldOutTest(snapshot: Snapshot, model: ModelConstants = MODEL): HeldOutTest {
+  const live = snapshot.protocols
+    .filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
+    .map((p) => ({ p, multiple: p.mcap_usd! / p.tvl_usd }))
+    .sort((a, b) => (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  const clamp = (n: number): number => Math.min(model.multiple_cap, Math.max(model.multiple_floor, n));
+  const shippedRatios: number[] = [];
+  const previousRatios: number[] = [];
+  for (const parity of [0, 1]) {
+    const train = live.filter((_, i) => i % 2 === parity);
+    const test = live.filter((_, i) => i % 2 !== parity);
+    const trainAll = train.map((t) => t.multiple);
+    const trainGlobalMedian = trainAll.length > 0 ? clamp(median(trainAll)) : 0.25;
+    const trainGlobalGeomean = trainAll.length > 0 ? geomean(trainAll) : 0.25;
+    const trainByCat = new Map<string, number[]>();
+    for (const t of train) {
+      if (t.p.category !== null) {
+        const list = trainByCat.get(t.p.category) ?? [];
+        list.push(t.multiple);
+        trainByCat.set(t.p.category, list);
+      }
+    }
+    for (const t of test) {
+      const samples = t.p.category !== null ? (trainByCat.get(t.p.category) ?? []) : [];
+      const shipped = shrunkMultiple(samples, trainGlobalGeomean, model);
+      const previous = samples.length >= model.multiple_min_samples ? clamp(median(samples)) : trainGlobalMedian;
+      shippedRatios.push(shipped / t.multiple);
+      previousRatios.push(previous / t.multiple);
+    }
+  }
+  const score = (ratios: number[]): HeldOutScore => ({
+    median_ratio: ratios.length > 0 ? round4(median(ratios)) : 0,
+    median_abs_log_error: ratios.length > 0 ? round4(median(ratios.map((r) => Math.abs(Math.log(r))))) : 0,
+    within_2x: ratios.length > 0 ? round4(ratios.filter((r) => r >= 0.5 && r <= 2).length / ratios.length) : 0,
+  });
+  return {
+    live_protocols: live.length,
+    fit_on: Math.ceil(live.length / 2),
+    tested_on: live.length,
+    shipped: score(shippedRatios),
+    previous: score(previousRatios),
+  };
+}
+
+/**
+ * A row's farm verdict: the plan's expected value net of its own costs. The gross side assumes
+ * an airdrop distributes `airdrop_share` of the implied value across an estimated number of
+ * qualifying wallets that grows sublinearly with TVL; the cost side is the plan's own gas plus
+ * the opportunity cost of its capital over the hold. Net per hour decides farm / thin / skip.
+ */
+export function farmVerdictFor(p: SnapshotProtocol, implied: number, age: number | null, model: ModelConstants = MODEL): FarmVerdict {
+  const capital = capitalFor(p);
+  const hold = holdDaysFor(age);
+  const weeks = Math.ceil(hold / 7);
+  const gasSetup = capital >= 250 ? 8 : capital >= 100 ? 5 : 3;
+  const estFarmers = Math.min(model.farmer_max, Math.max(model.farmer_min, Math.round(model.farmer_base * Math.pow(Math.max(p.tvl_usd, 1) / 1e6, model.farmer_exponent))));
+  const expectedGross = (model.airdrop_share * implied) / estFarmers;
+  const cost = gasSetup + 2 * weeks + capital * model.capital_apy * (hold / 365);
+  const hours = 0.25 + 0.17 * weeks + 0.25;
+  const net = expectedGross - cost;
+  const perHour = net / hours;
+  return {
+    verdict: perHour >= model.verdict_farm_per_hour ? 'farm' : perHour >= 0 ? 'thin' : 'skip',
+    est_farmers: estFarmers,
+    expected_gross_usd: round4(expectedGross),
+    cost_usd: round4(cost),
+    net_usd: round4(net),
+    hours: round4(hours),
+    net_per_hour_usd: round4(perHour),
+  };
 }
 
 /**
@@ -312,6 +543,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   const index = bySlug(snapshot.protocols);
   const watchlist = new Set(snapshot.watchlist);
   const calibration = categoryMultiples(snapshot, model);
+  const odds = oddsTable(snapshot);
   const chosen = new Map<string, SnapshotProtocol>();
   // The watchlist is the floor: every slug the snapshot carries goes on the board.
   for (const slug of snapshot.watchlist) {
@@ -326,9 +558,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   for (const p of early) chosen.set(p.slug, p);
 
   const scored = [...chosen.values()].map((p) => {
-    const { multiple, source } = multipleFor(p, calibration);
-    const { implied, growthPct, growthMult, maturityMult, age } = impliedValue(p, snapshot.as_of, multiple, model);
-    return { p, multiple, source, implied, growthPct, growthMult, maturityMult, age, signal: signalScore(p, age, model) };
+    const { multiple, source, samples } = multipleFor(p, calibration, model);
+    const age = ageDays(snapshot.as_of, p.listed_at);
+    const tokenOddsValue = tokenOdds(age, odds, model);
+    const { implied, growthPct, growthMult, maturityMult } = impliedValue(p, snapshot.as_of, multiple, tokenOddsValue, model);
+    return { p, multiple, source, samples, tokenOddsValue, implied, growthPct, growthMult, maturityMult, age, signal: signalScore(p, age, model) };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -348,14 +582,17 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     age_days: s.age,
     implied_value_usd: s.implied,
     signal_score: s.signal,
+    token_odds: s.tokenOddsValue,
     model: {
       category_multiple: s.multiple,
       multiple_source: s.source,
+      multiple_samples: s.samples,
       growth_pct: s.growthPct,
       growth_multiplier: round4(s.growthMult),
       maturity_multiplier: round4(s.maturityMult),
       age_days: s.age,
     },
+    farm: farmVerdictFor(s.p, s.implied, s.age, model),
     farm_steps: farmSteps(s.p, s.age).map(stepText),
   }));
 }
@@ -504,10 +741,13 @@ export function radarRow(row: BoardRow): RadarRow {
     on_watchlist: row.on_watchlist,
     implied_value_usd: row.implied_value_usd,
     signal_score: row.signal_score,
+    token_odds: row.token_odds,
     category_multiple: row.model.category_multiple,
     multiple_source: row.model.multiple_source,
+    multiple_samples: row.model.multiple_samples,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
+    farm: row.farm,
     farm_steps: row.farm_steps,
   };
 }
@@ -518,6 +758,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const live = liveRows(snapshot);
   const calibration = categoryMultiples(snapshot, model);
   const early = board.filter((r) => !r.on_watchlist).length;
+  const liveTokenCount = snapshot.protocols.filter((p) => !isPreToken(p)).length;
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -531,9 +772,16 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live_size: live.length,
     scanned: snapshot.protocols.length,
     total_implied_usd: board.reduce((sum, r) => sum + r.implied_value_usd, 0),
+    lanes: {
+      ranked: board.length,
+      live_token: liveTokenCount,
+      set_aside: snapshot.protocols.length - board.length - liveTokenCount,
+    },
+    odds_by_age: oddsTable(snapshot),
+    held_out: heldOutTest(snapshot, model),
     rows: board.map(radarRow),
     live,
-    calibration: [...calibration.byCategory.values()].sort((a, b) => b.samples - a.samples),
+    calibration: [...calibration.byCategory.values()].sort((a, b) => b.samples - a.samples || (a.category < b.category ? -1 : 1)),
   };
   return { board, radar };
 }

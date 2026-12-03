@@ -15,19 +15,33 @@ and the live-token calibration the model was priced from.
 
 Implied value follows only from the snapshot's own figures:
 
-- **Category multiple** — the median market-cap / TVL of protocols in the same
-  category whose token already trades (at least 3 samples, clamped to
-  0.05–4x), else the global median. A pre-token protocol is priced the way the
-  market prices its trading peers.
+- **Category multiple** — the market-cap / TVL of protocols in the same
+  category whose token already trades, shrunk toward the global figure in log
+  space with a prior weight of 2 samples (clamped to 0.05–4x). A category with
+  many trading peers prices its own rows; one with a single peer is pulled
+  most of the way to the global prior, so one extreme peer cannot set the top
+  row. Every row names its sample count.
 - **Growth** — the 7-day TVL change, clamped to −50%…+100%, weighted ×0.6.
 - **Maturity** — days since DefiLlama began tracking the protocol, saturating
   at 1,460 days (multiplier 0.55 → 1.00).
+- **Token odds** — the share of snapshot protocols in the same age bucket that
+  already record a token (0.33 under a year, rising to 0.80 at four years),
+  clamped to 0.05–0.95.
 
-`implied = TVL × multiple × growth × maturity`. The board covers the whole
-watchlist and adds the strongest rankable pre-token protocols below the
+`implied = TVL × multiple × growth × maturity × odds`. The board covers the
+whole watchlist and adds the strongest rankable pre-token protocols below the
 watchlist floor (wrapped, staked, bridged and exchange products excluded, as
 the watchlist rule does). Every row carries a seven-step farm plan with costs
-and times, derived from the protocol's category, chains, TVL and age.
+and times, derived from the protocol's category, chains, TVL and age, plus a
+net farm verdict (farm / thin / skip): an assumed 5% of implied value spread
+over an estimated wallet count, minus the plan's gas and capital cost, per
+hour of work.
+
+The multiple model is tested held-out on the snapshot itself: the 128 trading
+protocols are split in two by slug, each half predicted from a fit on the
+other. The shrunk rule's median absolute log error is 1.38 against 1.68 for
+the previous flat-global-under-3-samples rule, with median predicted/actual
+0.94 against 1.14. The dashboard shows the test beside the board.
 
 ## Run it
 

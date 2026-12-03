@@ -129,6 +129,13 @@ td.rank.top { color: var(--amber); font-weight: 700; }
   border: 1px solid var(--accent-dim); color: var(--accent); border-radius: 20px; padding: 1px 7px; margin-left: 8px; vertical-align: 2px;
 }
 .badge.early { border-color: var(--line); color: var(--muted); }
+.vbadge {
+  display: inline-block; font-size: 11px; letter-spacing: 0.04em;
+  border: 1px solid var(--line); border-radius: 20px; padding: 1px 8px; white-space: nowrap;
+}
+.vbadge.farm { border-color: var(--accent-dim); color: var(--accent); }
+.vbadge.thin { border-color: var(--amber); color: var(--amber); }
+.vbadge.skip { border-color: var(--red); color: var(--red); }
 .chains { color: var(--muted); font-family: var(--sans); font-size: 12px; }
 .up { color: var(--accent); }
 .down { color: var(--red); }
