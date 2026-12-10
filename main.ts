@@ -76,6 +76,15 @@ function boardJson(board: Board): string {
       maturity: round(r.maturity, 4),
       odds: round(r.odds, 4),
       implied_value_usd: r.implied_value_usd,
+      implied_low_usd: r.implied_low_usd,
+      implied_high_usd: r.implied_high_usd,
+      band: round(r.band, 3),
+      confidence: r.confidence,
+      watchlist: r.watchlist,
+      signal: r.signal,
+      break_even_implied_usd: r.break_even_implied_usd,
+      farm_implied_usd: r.farm_implied_usd,
+      max_gas_usd: r.max_gas_usd,
       wallets: Math.round(r.wallets),
       ev_usd: round(r.ev_usd, 2),
       capital_usd: round(r.capital_usd, 2),
@@ -120,11 +129,18 @@ function dataJs(board: Board): string {
         within2x: round(board.heldOut.previous.within2xShare, 3),
       },
     },
+    categoryTable: board.categoryTable.map((c) => [
+      c.category,
+      c.peers,
+      round(c.multiple, 3),
+      c.ranked,
+    ]),
     // Rows travel as arrays in rank order (rank = index + 1) to keep the
     // dashboard's source inside the dossier's 65,536-byte text cap:
     // [slug, name, category, firstFourChainsCsv, chainCount, tvl, change7d,
     //  ageDays, multiple, multipleSource, multipleSamples, growth, maturity,
-    //  odds, implied, wallets, ev, capital, netPerHour, verdict]
+    //  odds, implied, wallets, ev, capital, netPerHour, verdict, band,
+    //  confidence, watchlist, signal, breakEvenImplied, farmImplied, maxGas]
     rows: board.rows.map((r) => [
       r.slug,
       r.name,
@@ -146,6 +162,13 @@ function dataJs(board: Board): string {
       round(r.capital_usd, 0),
       round(r.net_per_hour, 1),
       r.verdict,
+      round(r.band, 2),
+      r.confidence,
+      r.watchlist ? 1 : 0,
+      r.signal,
+      r.break_even_implied_usd,
+      r.farm_implied_usd,
+      round(r.max_gas_usd, 0),
     ]),
   };
   return 'window.RADAR = ' + JSON.stringify(payload) + ';\n';

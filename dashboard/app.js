@@ -13,7 +13,9 @@
       rank: i + 1, tvl: a[5], chg: a[6], age: a[7],
       mult: a[8], src: a[9], n: a[10], growth: a[11], mat: a[12],
       odds: a[13], implied: a[14], wallets: a[15], ev: a[16],
-      cap: a[17], netH: a[18], verdict: a[19],
+      cap: a[17], netH: a[18], verdict: a[19], band: a[20],
+      confidence: a[21], watchlist: a[22] === 1, signal: a[23],
+      breakEven: a[24], farmAt: a[25], maxGas: a[26],
     };
   });
 
@@ -36,21 +38,16 @@
 
   // --- masthead -------------------------------------------------------------
   document.getElementById('snapshot-line').textContent =
-    'Snapshot of ' + R.asOf + ' · model radar-3 · ' + R.counts.protocols +
+    'Snapshot of ' + R.asOf + ' · model radar-4 · ' + R.counts.protocols +
     ' protocols read from DefiLlama, ranked with no network and no hand-kept list';
 
-  var medianMult = (function () {
-    var xs = R.rows.map(function (r) { return r.mult; }).sort(function (a, b) { return a - b; });
-    return xs[Math.floor(xs.length / 2)];
-  })();
-
   var stats = [
-    ['Protocols read', R.counts.protocols],
-    ['House watchlist', R.counts.watchlist],
+    ['Protocols scanned', R.counts.protocols],
+    ['On the watchlist', R.counts.watchlist],
     ['Ranked pre-token', R.counts.ranked],
-    ['Below the $50M floor', R.counts.belowFloor],
+    ['Early, below the floor', R.counts.belowFloor],
     ['Total implied value', money(R.totalImpliedUsd)],
-    ['Median multiple', medianMult.toFixed(2) + 'x'],
+    ['Global mcap / TVL', R.globalGeoMeanMultiple.toFixed(2) + 'x'],
   ];
   document.getElementById('stats').innerHTML = stats.map(function (s) {
     return '<div><dt>' + esc(s[0]) + '</dt><dd>' + esc(s[1]) + '</dd></div>';
@@ -72,6 +69,11 @@
       '</td><td>' + pct(b.odds) + '</td></tr>';
   }).join('');
 
+  document.querySelector('#category-table tbody').innerHTML = R.categoryTable.map(function (c) {
+    return '<tr><td>' + esc(c[0]) + '</td><td>' + c[1] + '</td><td>' + c[2].toFixed(2) +
+      'x</td><td>' + c[3] + '</td></tr>';
+  }).join('');
+
   document.getElementById('accounting-line').textContent =
     'All ' + R.counts.protocols + ' protocols are accounted for: ' + R.counts.ranked +
     ' ranked pre-token on this board, ' + R.counts.live + ' already record a token, and ' +
@@ -81,7 +83,7 @@
     ' thin, ' + R.verdictCounts.skip + ' skip.';
 
   // --- board ------------------------------------------------------------------
-  var state = { category: '', verdict: '', search: '', sortKey: 'rank', sortDir: 1 };
+  var state = { lane: '', category: '', verdict: '', search: '', sortKey: 'rank', sortDir: 1 };
 
   var catSelect = document.getElementById('filter-category');
   var categories = [];
@@ -100,6 +102,9 @@
 
   function visibleRows() {
     var rows = R.rows.filter(function (r) {
+      if (state.lane === 'watchlist' && !r.watchlist) return false;
+      if (state.lane === 'below' && r.tvl >= R.floorUsd) return false;
+      if (state.lane === 'farm' && r.verdict !== 'farm') return false;
       if (state.category && (r.cat || '(none)') !== state.category) return false;
       if (state.verdict && r.verdict !== state.verdict) return false;
       if (state.search) {
@@ -126,15 +131,22 @@
       return '<tr data-slug="' + esc(r.slug) + '">' +
         '<td class="rank">' + r.rank + '</td>' +
         '<td><span class="proto-name">' + esc(r.name) + '</span>' +
+        (r.watchlist ? '<span class="watchlist-tag">WATCHLIST</span>' : '') +
         '<span class="proto-sub">' + esc(sub) + '</span></td>' +
+        '<td class="num"><span class="signal"><span style="width:' + r.signal + '%"></span></span>' + r.signal + '</td>' +
         '<td class="num">' + money(r.tvl) + '</td>' +
         '<td class="num">' + r.mult.toFixed(2) + 'x</td>' +
         '<td class="num">' + pct(r.odds) + '</td>' +
-        '<td class="num">' + money(r.implied) + '</td>' +
+        '<td class="num">' + money(r.implied) +
+        '<span class="proto-sub">' + money(r.implied / r.band) + ' – ' + money(r.implied * r.band) + '</span></td>' +
         '<td class="num">' + verdictPill(r) + '</td></tr>';
     }).join('');
   }
 
+  document.getElementById('filter-lane').addEventListener('change', function (e) {
+    state.lane = e.target.value;
+    renderBoard();
+  });
   catSelect.addEventListener('change', function () {
     state.category = catSelect.value;
     renderBoard();
@@ -177,6 +189,10 @@
       Math.round(r.wallets).toLocaleString('en-US') + ' farming wallets, one wallet expects about ' +
       money(r.ev) + '; net of gas and capital cost that is ' + signedMoney(r.netH) +
       '/hour over ~1.7 active hours, a ' + r.verdict + ' verdict.');
+    steps.push('Break-even check before spending: this plan needs an implied value of at least ' +
+      money(r.breakEven) + ' to cover its costs and ' + money(r.farmAt) +
+      ' to clear $10/hour; it can spend at most ' + money(Math.max(0, r.maxGas)) +
+      ' on gas before the expected share is gone, so skip weeks when ' + firstChain + ' gas runs hot.');
     return steps;
   }
 
@@ -194,8 +210,10 @@
       '<p class="slug-line">' + esc(r.slug) + ' · rank #' + r.rank + ' of ' + R.rows.length + '</p>' +
       '<dl class="kv">' +
       '<div><dt>Implied value</dt><dd>' + money(r.implied) + '</dd></div>' +
+      '<div><dt>Typical range</dt><dd>' + money(r.implied / r.band) + ' – ' + money(r.implied * r.band) + '</dd></div>' +
       '<div><dt>TVL</dt><dd>' + money(r.tvl) + '</dd></div>' +
       '<div><dt>Token odds</dt><dd>' + pct(r.odds) + '</dd></div>' +
+      '<div><dt>Signal / confidence</dt><dd>' + r.signal + ' / ' + r.confidence + '</dd></div>' +
       '<div><dt>Farm verdict</dt><dd>' + verdictPill(r) + '</dd></div>' +
       '</dl>' +
       '<h3>THE MODEL, ON THIS PROTOCOL</h3>' +
@@ -209,7 +227,9 @@
       '<p>Verdict: ' + r.verdict + ' ' + signedMoney(r.netH) + '/hour. One wallet\'s expected share is about ' +
       money(r.ev) + ' if 5% of the implied value is distributed across roughly ' +
       Math.round(r.wallets).toLocaleString('en-US') + ' wallets; the plan spends about $19 on gas and locks ' +
-      money(r.cap) + ' for 14 days.</p>' +
+      money(r.cap) + ' for 14 days. It breaks even at an implied value of ' + money(r.breakEven) +
+      ', clears $10/hour at ' + money(r.farmAt) + ', and can spend at most ' +
+      money(Math.max(0, r.maxGas)) + ' on gas.</p>' +
       '<h3>FARM PLAN</h3><ol>' +
       planSteps(r).map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') +
       '</ol>';
@@ -240,6 +260,10 @@
     if (params.category) {
       state.category = params.category;
       catSelect.value = params.category;
+    }
+    if (params.lane) {
+      state.lane = params.lane;
+      document.getElementById('filter-lane').value = params.lane;
     }
     renderBoard();
     if (params.detail) openDetail(params.detail);

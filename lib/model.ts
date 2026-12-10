@@ -1,4 +1,11 @@
-// Token Launch Radar — model radar-3.
+// Token Launch Radar — model radar-4.
+//
+// Radar-4 adds what a point estimate hides: an uncertainty band from the
+// dispersion of live peers' log multiples in the protocol's category, a
+// confidence score from how much evidence backed the row, the break-even
+// implied value at which the farm plan stops losing money, a watchlist
+// flag, a 0-100 signal reading aid, and a category calibration table so
+// the reader can see every multiple the board used and its peer count.
 //
 // Ranks pre-token protocols by an implied token value derived only from the
 // sealed snapshot: TVL x category multiple x growth x maturity x token odds.
@@ -102,7 +109,15 @@ export function laneOf(p: Protocol, watchlist: Set<string>, floorUsd: number): L
 
 export interface MultipleTable {
   globalGeoMean: number;
+  globalLogStdev: number;
   byCategory: Map<string, number[]>;
+}
+
+function logStdev(logs: number[]): number {
+  if (logs.length < 2) return 1.2;
+  const mean = logs.reduce((a, b) => a + b, 0) / logs.length;
+  const variance = logs.reduce((a, b) => a + (b - mean) ** 2, 0) / logs.length;
+  return Math.sqrt(variance);
 }
 
 export function buildMultiples(live: Protocol[]): MultipleTable {
@@ -120,7 +135,7 @@ export function buildMultiples(live: Protocol[]): MultipleTable {
   const globalGeoMean = all.length
     ? Math.exp(all.reduce((a, b) => a + b, 0) / all.length)
     : 1;
-  return { globalGeoMean, byCategory };
+  return { globalGeoMean, globalLogStdev: logStdev(all), byCategory };
 }
 
 export type MultipleSource = 'category' | 'shrunk' | 'global';
@@ -129,6 +144,11 @@ export interface MultipleResult {
   multiple: number;
   source: MultipleSource;
   samples: number;
+  /** Multiplicative uncertainty band: implied value / band to x band.
+   * From the category peers' log-multiple dispersion, blended toward the
+   * global dispersion when the category has few peers, capped so one wild
+   * category cannot claim a 100x range. */
+  band: number;
 }
 
 export function multipleFor(table: MultipleTable, category: string | null): MultipleResult {
@@ -138,10 +158,15 @@ export function multipleFor(table: MultipleTable, category: string | null): Mult
     (logs.reduce((a, b) => a + b, 0) + SHRINK_PRIOR * Math.log(table.globalGeoMean)) /
       (n + SHRINK_PRIOR),
   );
+  const dispersion =
+    (n * logStdev(logs) + SHRINK_PRIOR * table.globalLogStdev) / (n + SHRINK_PRIOR);
   return {
     multiple: clamp(shrunk, MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]),
     source: n === 0 ? 'global' : n < 3 ? 'shrunk' : 'category',
     samples: n,
+    // Half the log dispersion: a typical range, not the full spread the
+    // held-out test measures (median |log error| 1.38 on this snapshot).
+    band: Math.exp(clamp(0.5 * dispersion, 0.2, 0.85)),
   };
 }
 
@@ -196,6 +221,12 @@ export function maturityFor(p: Protocol, asOf: string): number {
 
 export interface ImpliedResult {
   impliedUsd: number;
+  impliedLowUsd: number;
+  impliedHighUsd: number;
+  band: number;
+  /** 0-100: how much snapshot evidence backed this row. Peer count is
+   * worth 50, a reported age 25, a reported 7-day change 25. */
+  confidence: number;
   multiple: number;
   multipleSource: MultipleSource;
   multipleSamples: number;
@@ -216,8 +247,17 @@ export function impliedFor(
   const maturity = maturityFor(p, asOf);
   const o = oddsFor(odds, p, asOf);
   const raw = p.tvl_usd * m.multiple * growth * maturity * o;
+  const confidence = Math.round(
+    50 * Math.min(1, m.samples / 8) +
+      (p.listed_at !== null ? 25 : 0) +
+      (p.change_7d !== null ? 25 : 0),
+  );
   return {
     impliedUsd: Math.max(1, Math.round(raw)),
+    impliedLowUsd: Math.max(1, Math.round(raw / m.band)),
+    impliedHighUsd: Math.max(1, Math.round(raw * m.band)),
+    band: m.band,
+    confidence,
     multiple: m.multiple,
     multipleSource: m.source,
     multipleSamples: m.samples,
@@ -267,6 +307,12 @@ export interface FarmResult {
   netUsd: number;
   netPerHour: number;
   verdict: Verdict;
+  /** Implied value at which the plan exactly breaks even, and at which
+   * it clears the $10/hour farm threshold. */
+  breakEvenImpliedUsd: number;
+  farmImpliedUsd: number;
+  /** Most gas the plan can spend and still break even. */
+  maxGasUsd: number;
 }
 
 export function farmFor(p: Protocol, impliedUsd: number): FarmResult {
@@ -278,6 +324,7 @@ export function farmFor(p: Protocol, impliedUsd: number): FarmResult {
   const netPerHour = netUsd / PLAN_ACTIVE_HOURS;
   const verdict: Verdict =
     netPerHour >= FARM_THRESHOLD_PER_HOUR ? 'farm' : netPerHour >= 0 ? 'thin' : 'skip';
+  const impliedPerEvDollar = wallets / AIRDROP_SHARE;
   return {
     wallets,
     evUsd,
@@ -287,6 +334,14 @@ export function farmFor(p: Protocol, impliedUsd: number): FarmResult {
     netUsd,
     netPerHour,
     verdict,
+    breakEvenImpliedUsd: Math.round(
+      (PLAN_GAS_USD + opportunityCostUsd) * impliedPerEvDollar,
+    ),
+    farmImpliedUsd: Math.round(
+      (PLAN_GAS_USD + opportunityCostUsd + FARM_THRESHOLD_PER_HOUR * PLAN_ACTIVE_HOURS) *
+        impliedPerEvDollar,
+    ),
+    maxGasUsd: Math.round((evUsd - opportunityCostUsd) * 100) / 100,
   };
 }
 
@@ -318,6 +373,7 @@ export function farmStepsFor(p: Protocol, farm: FarmResult): string[] {
   steps.push(
     `Keep the same wallet through any points, season or snapshot announcement; check eligibility with it before moving funds.`,
     `The maths at this size: if 5% of the implied value is shared across roughly ${Math.round(farm.wallets).toLocaleString('en-US')} farming wallets, one wallet expects about ${money(farm.evUsd)}; net of gas and capital cost that is ${signedMoney(farm.netPerHour)}/hour over ~${PLAN_ACTIVE_HOURS} active hours, a ${farm.verdict} verdict.`,
+    `Break-even check before spending: this plan needs an implied value of at least ${money(farm.breakEvenImpliedUsd)} to cover its costs and ${money(farm.farmImpliedUsd)} to clear $10/hour; it can spend at most ${money(Math.max(0, farm.maxGasUsd))} on gas before the expected share is gone, so skip weeks when ${firstChain} gas runs hot.`,
   );
   return steps;
 }
@@ -411,6 +467,15 @@ export interface BoardRow {
   maturity: number;
   odds: number;
   implied_value_usd: number;
+  implied_low_usd: number;
+  implied_high_usd: number;
+  band: number;
+  confidence: number;
+  watchlist: boolean;
+  signal: number;
+  break_even_implied_usd: number;
+  farm_implied_usd: number;
+  max_gas_usd: number;
   wallets: number;
   ev_usd: number;
   capital_usd: number;
@@ -429,6 +494,9 @@ export interface Board {
   oddsBuckets: OddsTable['buckets'];
   heldOut: HeldOutResult;
   verdictCounts: Record<Verdict, number>;
+  /** Every category the board priced: live peers behind its multiple,
+   * the shrunk multiple itself, and how many ranked rows use it. */
+  categoryTable: { category: string; peers: number; multiple: number; ranked: number }[];
   rows: BoardRow[];
 }
 
@@ -460,6 +528,9 @@ export function buildBoard(snapshot: Snapshot): Board {
   scored.sort((a, b) => b.imp.impliedUsd - a.imp.impliedUsd || (a.p.slug < b.p.slug ? -1 : 1));
 
   const verdictCounts: Record<Verdict, number> = { farm: 0, thin: 0, skip: 0 };
+  const logImplied = scored.map(({ imp }) => Math.log(Math.max(1, imp.impliedUsd)));
+  const logMin = Math.min(...logImplied);
+  const logSpan = Math.max(0.0001, Math.max(...logImplied) - logMin);
   const rows: BoardRow[] = scored.map(({ p, imp, farm }, i) => {
     verdictCounts[farm.verdict] += 1;
     return {
@@ -478,6 +549,19 @@ export function buildBoard(snapshot: Snapshot): Board {
       maturity: imp.maturity,
       odds: imp.odds,
       implied_value_usd: imp.impliedUsd,
+      implied_low_usd: imp.impliedLowUsd,
+      implied_high_usd: imp.impliedHighUsd,
+      band: imp.band,
+      confidence: imp.confidence,
+      watchlist: watchlist.has(p.slug),
+      signal: Math.round(
+        60 * ((logImplied[i] - logMin) / logSpan) +
+          20 * imp.odds +
+          20 * clamp((imp.growth - 0.7) / 0.6, 0, 1),
+      ),
+      break_even_implied_usd: farm.breakEvenImpliedUsd,
+      farm_implied_usd: farm.farmImpliedUsd,
+      max_gas_usd: farm.maxGasUsd,
       wallets: farm.wallets,
       ev_usd: farm.evUsd,
       capital_usd: farm.capitalUsd,
@@ -504,6 +588,19 @@ export function buildBoard(snapshot: Snapshot): Board {
     oddsBuckets: odds.buckets,
     heldOut: heldOutTest(live),
     verdictCounts,
+    categoryTable: (() => {
+      const rankedByCategory = new Map<string, number>();
+      for (const r of rows) {
+        const key = r.category ?? '(none)';
+        rankedByCategory.set(key, (rankedByCategory.get(key) ?? 0) + 1);
+      }
+      return [...rankedByCategory.entries()]
+        .map(([category, ranked]) => {
+          const m = multipleFor(multiples, category === '(none)' ? null : category);
+          return { category, peers: m.samples, multiple: m.multiple, ranked };
+        })
+        .sort((a, b) => b.ranked - a.ranked || (a.category < b.category ? -1 : 1));
+    })(),
     rows,
   };
 }

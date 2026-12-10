@@ -9,58 +9,31 @@
 <body>
 <header class="masthead">
   <div class="masthead-top">
-    <h1>TOKEN LAUNCH RADAR</h1>
-    <p class="tagline">Pre-token protocols ranked by what their token would be worth if it launched today — and what to do about it.</p>
+    <h1>TOKEN LAUNCH <span>RADAR</span></h1>
+    <p class="tagline">Every protocol in the sealed snapshot, scanned for the ones that <strong>record no token yet</strong> — ranked by what a launch would be worth if the record stayed as it is, with a priced plan to farm each one.</p>
   </div>
   <p class="snapshot-line" id="snapshot-line"></p>
   <dl class="stats" id="stats"></dl>
 </header>
 
-<section class="heldout" aria-label="Held-out test of the multiple model">
-  <h2>HELD-OUT TEST — THE MULTIPLE MODEL ON PROTOCOLS IT NEVER SAW</h2>
-  <p class="heldout-intro">
-    Every multiple on this board is fitted on live protocols and then asked to price pre-token ones.
-    So the model was tested the honest way: two-fold cross-validation over the
-    <span id="heldout-live"></span> live protocols with a market cap, fitting on one half and
-    predicting the other half's market-cap-to-TVL multiple, then swapping. A median ratio of 1.00
-    would be perfect; the log error says how far off a typical prediction lands.
-  </p>
-  <div class="heldout-grid">
-    <table class="mini-table" id="heldout-table">
-      <caption>Multiple prediction, held out</caption>
-      <thead>
-        <tr><th>Rule</th><th>Median predicted / actual</th><th>Median |log error|</th><th>Within 2x</th></tr>
-      </thead>
-      <tbody></tbody>
-    </table>
-    <table class="mini-table" id="odds-table">
-      <caption>Token odds by age</caption>
-      <thead>
-        <tr><th>Age bucket</th><th>Protocols</th><th>Already issued</th><th>Odds used</th></tr>
-      </thead>
-      <tbody></tbody>
-    </table>
-  </div>
-  <p class="heldout-note" id="accounting-line"></p>
-</section>
-
 <main>
   <section class="controls" aria-label="Board controls">
-    <label class="control">
-      <span>Category</span>
-      <select id="filter-category"></select>
-    </label>
-    <label class="control">
-      <span>Verdict</span>
-      <select id="filter-verdict">
-        <option value="">All verdicts</option>
-        <option value="farm">farm</option>
-        <option value="thin">thin</option>
-        <option value="skip">skip</option>
+    <label class="control"><span>Lane</span>
+      <select id="filter-lane">
+        <option value="">All ranked pre-token</option>
+        <option value="watchlist">House watchlist (40)</option>
+        <option value="below">Early, below the $50M floor</option>
+        <option value="farm">Farm verdict only</option>
       </select>
     </label>
-    <label class="control grow">
-      <span>Search</span>
+    <label class="control"><span>Category</span><select id="filter-category"></select></label>
+    <label class="control"><span>Verdict</span>
+      <select id="filter-verdict">
+        <option value="">All verdicts</option><option value="farm">farm</option>
+        <option value="thin">thin</option><option value="skip">skip</option>
+      </select>
+    </label>
+    <label class="control grow"><span>Search</span>
       <input id="filter-search" type="search" placeholder="Protocol name or slug">
     </label>
     <p class="showing" id="showing-line"></p>
@@ -68,43 +41,84 @@
 
   <section class="board-wrap" aria-label="Ranked board">
     <table class="board" id="board">
-      <thead>
-        <tr>
-          <th data-sort="rank">#</th>
-          <th data-sort="name">Protocol</th>
-          <th data-sort="tvl" class="num">TVL</th>
-          <th data-sort="mult" class="num">Multiple</th>
-          <th data-sort="odds" class="num">Token odds</th>
-          <th data-sort="implied" class="num">Implied value</th>
-          <th data-sort="netH" class="num">Farm verdict</th>
-        </tr>
-      </thead>
+      <thead><tr>
+        <th data-sort="rank">#</th><th data-sort="name">Protocol</th>
+        <th data-sort="signal" class="num">Signal</th>
+        <th data-sort="tvl" class="num">TVL</th>
+        <th data-sort="mult" class="num">Multiple</th>
+        <th data-sort="odds" class="num">Token odds</th>
+        <th data-sort="implied" class="num">Implied value (typical range)</th>
+        <th data-sort="netH" class="num">Farm verdict</th>
+      </tr></thead>
       <tbody id="board-body"></tbody>
     </table>
-    <p class="board-note">
-      Implied value = TVL x category multiple x growth x maturity x token odds. The multiple is the
-      market-cap-to-TVL ratio of live peers in the same category, shrunk toward the global geometric
-      mean when a category has few peers; the source column in each detail view says how many peers
-      backed it. A protocol "records no token" when DefiLlama lists neither a CoinGecko id nor a
-      symbol for it — that is a record, not proof, and the board says so wherever it matters.
-    </p>
+    <p class="board-note">Implied value = TVL x category multiple x growth x maturity x token odds.
+    The range beside it is the typical spread of live peers' multiples in that category, not a promise.
+    A protocol "records no token" when DefiLlama lists neither a CoinGecko id nor a symbol — a record,
+    not proof. Click any row for the model on that protocol, its break-even, and its farm plan.</p>
   </section>
 </main>
+
+<section class="heldout" aria-label="How the radar prices a launch">
+  <h2>HOW THE RADAR PRICES A LAUNCH</h2>
+  <p class="formula">implied value = TVL x <b>category multiple</b> x <b>growth</b> x <b>maturity</b> x <b>token odds</b></p>
+  <div class="cards">
+    <article><h3>Category multiple — read off the market, shrunk by evidence</h3>
+      <p>For each category, the market-cap / TVL of protocols whose token already trades, shrunk toward
+      the global figure in log space with a prior weight of <b>2 samples</b>, clamped <b>0.05–4x</b>.
+      One extreme peer cannot set the board's top row. Each row names its sample count, and the
+      calibration table below lists every multiple used.</p></article>
+    <article><h3>Growth — seven-day momentum</h3>
+      <p>TVL change over seven days, clamped <b>-50%..+100%</b>, weighted <b>x0.6</b>. A protocol gaining
+      TVL fast is worth more at launch than one bleeding it.</p></article>
+    <article><h3>Maturity — time run with no token</h3>
+      <p>Days since DefiLlama began tracking it, saturating at <b>1,460 days</b>: multiplier
+      <b>0.55 → 1.00</b>. A protocol that has run for years without a token has more to distribute.</p></article>
+    <article><h3>Token odds — the peer record's issuance rate</h3>
+      <p>The share of snapshot protocols in the same age bucket that already record a token, clamped
+      <b>0.05–0.95</b>. Young protocols have mostly not issued; their launch is worth less in expectation.</p></article>
+    <article><h3>Farm verdict — net of the plan's own costs</h3>
+      <p>Each plan's expected value: an assumed <b>5%</b> of implied value spread over an estimated wallet
+      count, minus the plan's gas and the opportunity cost of its capital. Net per hour at or above
+      <b>$10</b> reads <b>farm</b>, positive reads <b>thin</b>, negative reads <b>skip</b>. Every detail view
+      states the break-even implied value and the most gas the plan can spend.</p></article>
+    <article><h3>Signal and confidence — reading aids</h3>
+      <p>Signal is a 0–100 blend of scale, momentum and token odds, shown as a bar. Confidence scores
+      the evidence behind a row: peer count, a reported age, a reported 7-day change. Rank is always
+      by implied value; these two just help a reader scan.</p></article>
+  </div>
+</section>
+
+<section class="heldout" aria-label="Held-out test and category calibration">
+  <h2>HELD-OUT TEST — THE MULTIPLE MODEL ON PROTOCOLS IT NEVER SAW</h2>
+  <p class="heldout-intro">The snapshot's <span id="heldout-live"></span> trading protocols were split in
+  two by slug: each half's market-cap-to-TVL multiple was predicted from a fit on the other half only, so
+  no tested protocol's own market cap enters its prediction. Median predicted/actual near 1.00 is
+  unbiased; median absolute log error is the headline accuracy (lower is better). The board shows the
+  previous rule beside the shipped one, including where the previous rule wins.</p>
+  <div class="heldout-grid">
+    <table class="mini-table" id="heldout-table"><caption>Multiple prediction, held out</caption>
+      <thead><tr><th>Rule</th><th>Median pred/actual</th><th>Median |log error|</th><th>Within 2x</th></tr></thead>
+      <tbody></tbody></table>
+    <table class="mini-table" id="odds-table"><caption>Token odds by age — issued share of the snapshot</caption>
+      <thead><tr><th>Age bucket</th><th>Protocols</th><th>Already issued</th><th>Odds used</th></tr></thead>
+      <tbody></tbody></table>
+    <table class="mini-table" id="category-table"><caption>Category calibration — every multiple on the board</caption>
+      <thead><tr><th>Category</th><th>Live peers</th><th>Shrunk multiple</th><th>Ranked rows</th></tr></thead>
+      <tbody></tbody></table>
+  </div>
+  <p class="heldout-note" id="accounting-line"></p>
+</section>
 
 <aside class="drawer" id="drawer" hidden aria-label="Protocol detail">
   <button class="drawer-close" id="drawer-close" type="button">Close</button>
   <div id="drawer-body"></div>
 </aside>
 
-<footer>
-  <p>
-    Built from the sealed snapshot alone: no network, no hand-kept list of names. The farm verdict
-    prices one plain plan — deposit 0.01% of TVL (between $100 and $2,500) for 14 days, about $19
-    of gas, about 1.7 hours of active work — against a 5% airdrop share of the implied value split
-    across the estimated farming wallets. Farm at $10/hour or better, thin down to break-even,
-    skip below it: a negative rate reads skip, and the board shows the number either way.
-  </p>
-</footer>
+<footer><p>Built from the sealed snapshot alone: no network, no hand-kept list of names. The farm verdict
+prices one plain plan — deposit 0.01% of TVL (between $100 and $2,500) for 14 days, about $19 of gas,
+about 1.7 hours of active work — against a 5% airdrop share of the implied value split across the
+estimated farming wallets.</p></footer>
 
 <script src="data.js"></script>
 <script src="app.js"></script>

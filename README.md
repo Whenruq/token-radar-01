@@ -7,7 +7,8 @@
 A token launch radar for the make.fun bounty [token-radar-01](https://make.fun/bounty/token-radar-01).
 It reads the sealed DefiLlama snapshot (758 protocols), separates the ones that already record a
 token from the ones still to come, and ranks 178 pre-token protocols by an implied token value —
-with a priced farm plan and a farm / thin / skip verdict on every row.
+with a priced farm plan, a farm / thin / skip verdict, an uncertainty range and a
+break-even check on every row (model radar-4).
 
 The implied value is the entry's own claim, derived only from the snapshot's figures:
 
@@ -36,8 +37,16 @@ for 14 days, about $19 of gas, about 1.7 hours of active work. If a token launch
 implied value is distributed across the estimated farming wallets
 (300 x (TVL / $1M)^0.75, clamped to 300–500k), one wallet's expected share minus gas and the
 capital's opportunity cost at 5% APY gives a net hourly rate: **farm** at $10/hour or better,
-**thin** down to break-even, **skip** below it. On this snapshot the board reads 54 farm,
+**thin** down to break-even, **skip** below it. Each row also states the implied value at
+which its plan breaks even, the value at which it clears $10/hour, and the most gas it can
+spend before the expected share is gone. On this snapshot the board reads 54 farm,
 44 thin, 80 skip.
+
+Radar-4 also shows what a point estimate hides: a typical range from the dispersion of live
+peers' log multiples in the protocol's category, a confidence score for the evidence behind
+each row (peer count, reported age, reported 7-day change), a watchlist flag with a lane
+filter, a 0-100 signal reading aid, and a category calibration table listing every multiple
+the board used with its live peer count. Screenshots are captures of the shipped dashboard.
 
 ## The held-out test
 
